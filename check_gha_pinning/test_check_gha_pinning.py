@@ -396,6 +396,61 @@ def test_check_pinning_version_comment_lookup_error(
     assert check_pinning(workflow, check_for_version_mismatch=True) == [f"{workflow}:4: {action}: lookup failed"]
 
 
+_FIX_SHA = "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d"
+
+
+@pytest.mark.parametrize("eol", ["\n", "\r\n"])
+@pytest.mark.parametrize(
+    "line, fixed",
+    [
+        ("- uses: actions/checkout@v4", f"- uses: actions/checkout@{_FIX_SHA} # v4.1.1"),
+        ("- uses: actions/checkout@v4  ", f"- uses: actions/checkout@{_FIX_SHA} # v4.1.1"),
+        ('- uses: "actions/checkout@v4"  # note', f'- uses: "actions/checkout@{_FIX_SHA}"  # v4.1.1 # note'),
+        ("- uses: 'actions/checkout@v4' #v4", f"- uses: 'actions/checkout@{_FIX_SHA}' #v4.1.1"),
+        ("- {uses: actions/checkout@v4}", None),
+    ],
+)
+@patch("check_gha_pinning._get_action_tags")
+def test_check_pinning_fix_unpinned(
+    mock__get_action_tags: MagicMock, tmp_path: Path, line: str, fixed: str | None, eol: str
+):
+    by_sha = {_FIX_SHA: ["v4", "v4.1.1"]}
+    mock__get_action_tags.return_value = (_build_by_tags_from_by_sha(by_sha), by_sha)
+    workflow = tmp_path / "test.yaml"
+    head = f"jobs:{eol}  test:{eol}    steps:{eol}"
+    workflow.write_bytes(f"{head}    {line}{eol}    - run: true{eol}".encode())
+
+    problems = check_pinning(workflow, fix=True)
+
+    assert workflow.read_bytes().decode() == f"{head}    {fixed or line}{eol}    - run: true{eol}"
+    status = "fixed:" if fixed else "should be"
+    assert problems == [f"{workflow}:4: actions/checkout@v4 is not pinned to commit ({status} {_FIX_SHA} # v4.1.1)"]
+
+
+@pytest.mark.parametrize(
+    "by_sha, fixed_comment",
+    [
+        ({_FIX_SHA: ["v4", "v4.1.1"], "b" * 40: ["v4.1.2"]}, "# v4.1.1 # note"),
+        ({"b" * 40: ["v4.1.2"]}, None),
+    ],
+)
+@patch("check_gha_pinning._get_action_tags")
+def test_check_pinning_fix_version_comment(
+    mock__get_action_tags: MagicMock, tmp_path: Path, by_sha: ActionTagsBySha, fixed_comment: str | None
+):
+    mock__get_action_tags.return_value = (_build_by_tags_from_by_sha(by_sha), by_sha)
+    action = f"actions/checkout@{_FIX_SHA}"
+    workflow = tmp_path / "test.yaml"
+    workflow.write_text(f"jobs:\n  test:\n    steps:\n      - uses: {action} # v4.1.2 # note\n")
+
+    problems = check_pinning(workflow, check_for_version_mismatch=True, fix=True)
+
+    comment = fixed_comment or "# v4.1.2 # note"
+    assert workflow.read_text() == f"jobs:\n  test:\n    steps:\n      - uses: {action} {comment}\n"
+    status = " (fixed: # v4.1.1)" if fixed_comment else ""
+    assert problems == [f"{workflow}:4: {action}: version comment v4.1.2 does not match pinned commit{status}"]
+
+
 @patch("subprocess.check_output")
 def test_check_pinning_default_does_not_access_network(mock_check_output: MagicMock, tmp_path: Path):
     workflow = tmp_path / "test.yaml"
@@ -493,17 +548,20 @@ def test_main_success_args_files(mock_path: MagicMock):
             assert mock_check_pinning.call_count == 2
 
 
-@pytest.mark.parametrize("flags, enabled", [([], False), (["--check-for-version-mismatch"], True)])
+@pytest.mark.parametrize(
+    "flags, enabled, fix",
+    [([], False, False), (["--check-for-version-mismatch"], True, False), (["--fix"], False, True)],
+)
 @patch("pathlib.Path")
 @patch("check_gha_pinning.check_pinning")
 def test_main_version_check_option(
-    mock_check_pinning: MagicMock, mock_path: MagicMock, flags: list[str], enabled: bool
+    mock_check_pinning: MagicMock, mock_path: MagicMock, flags: list[str], enabled: bool, fix: bool
 ):
     mock_path.return_value.is_file.return_value = True
     with patch.object(sys, "argv", ["check_gha_pinning", *flags, "file1"]):
         mock_check_pinning.return_value = []
         assert check_gha_pinning_main() == 0
-        mock_check_pinning.assert_called_once_with(mock_path.return_value, check_for_version_mismatch=enabled)
+        mock_check_pinning.assert_called_once_with(mock_path.return_value, check_for_version_mismatch=enabled, fix=fix)
 
 
 @patch("pathlib.Path")
@@ -517,7 +575,21 @@ def test_main_skip_git_check_option(
         mock_check_pinning.return_value = []
         assert check_gha_pinning_main() == 0
         assert os.environ["GHA_PINNING_SKIP_GIT_CHECK"] == "1"
-        mock_check_pinning.assert_called_once_with(mock_path.return_value, check_for_version_mismatch=False)
+        mock_check_pinning.assert_called_once_with(mock_path.return_value, check_for_version_mismatch=False, fix=False)
+
+
+@pytest.mark.parametrize("flags, env_value", [(["--skip-git-check"], ""), ([], "1")])
+def test_main_rejects_fix_without_git_lookups(
+    flags: list[str], env_value: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    monkeypatch.setenv("GHA_PINNING_SKIP_GIT_CHECK", env_value)
+    monkeypatch.setattr(sys, "argv", ["check-gha-pinning", "--fix", *flags, __file__])
+    with patch("check_gha_pinning.check_pinning") as check, pytest.raises(SystemExit) as exc:
+        check_gha_pinning_main()
+
+    assert exc.value.code == 2
+    assert "--fix requires Git lookups" in capsys.readouterr().err
+    check.assert_not_called()
 
 
 def test_main_success_args_dirs():

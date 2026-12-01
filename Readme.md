@@ -54,6 +54,25 @@ By default, SHA-pinned actions do not trigger network lookups.
 
 To disable the suggestion for the commit hashes of tag and branch pins, set the `GHA_PINNING_SKIP_GIT_CHECK` environment variable or pass `--skip-git-check` to the CLI.
 
+### Autofix
+
+Pass `--fix` to rewrite the workflow files in place instead of only suggesting the commit hash (requires a release containing this feature):
+
+```yaml
+hooks:
+  - id: check-gha-pinning
+    args: [--fix]
+```
+
+```diff
+-      - uses: actions/checkout@v4.1.1
++      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+```
+
+Combined with `--check-for-version-mismatch`, mismatched version comments are updated to the most specific tag of the pinned commit (the pinned commit itself is never changed).
+Unpinned containers, branch pins and actions whose tag can't be resolved still have to be fixed by hand.
+`--fix` requires Git lookups and exits with an error before checking any files if `--skip-git-check` is passed or `GHA_PINNING_SKIP_GIT_CHECK` is nonempty.
+
 ### Private repositories and GitHub Enterprise
 
 Commit hash suggestions are looked up with `git ls-remote`, so authentication is handled by your usual git credentials (e.g. a credential helper).
