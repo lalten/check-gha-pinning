@@ -11,8 +11,8 @@ import ruamel.yaml.comments
 
 IGNORE_PRAGMA = "noqa: gha-pinning"
 
-_SHA256 = re.compile(r"\b[a-fA-F0-9]{64}\b")
-_SHA1 = re.compile(r"\b[a-f0-9]{40}\b")
+_SHA256 = re.compile(r"sha256:[a-fA-F0-9]{64}")
+_SHA1 = re.compile(r"[a-f0-9]{40}")
 _VERSION_COMMENT = re.compile(r"^#[ \t]*(v\d+\.\d+\.\d+[^\s#]*)")
 _REPO = re.compile(r"^[a-zA-Z0-9-]+/[a-zA-Z0-9-]+\b")
 _TAG_REF = re.compile(r"^refs/tags/([a-zA-Z0-9+_.-]+)$")
@@ -104,12 +104,11 @@ def _ls_remote_tags(repo_url: str, quiet: bool = False) -> ActionTags:
 
 
 def _check(line: str) -> None:
-    if "@" not in line:
-        return  # local actions (./path) don't use @ versions.
+    _, separator, ref = line.partition("@")
     if line.startswith("docker://"):
-        if "sha256:" not in line or not re.match(_SHA256, line.split("sha256:")[1]):
+        if not _SHA256.fullmatch(ref):
             raise _UnpinnedContainerError()
-    elif not re.match(_SHA1, line.split("@")[1]):
+    elif separator and not _SHA1.fullmatch(ref):
         raise _NotPinnedToCommitError()
 
 
@@ -179,7 +178,7 @@ def check_pinning(file: pathlib.Path, check_for_version_mismatch: bool = False, 
             if os.getenv("GHA_PINNING_SKIP_GIT_CHECK"):
                 problems.append(f"{prefix} is not pinned to commit")
             else:
-                ref = action.split("@")[1]
+                ref = action.split("@", 1)[1]
                 try:
                     tags, shas = _get_action_tags(action)
                     hash = tags.get(ref)
