@@ -40,9 +40,18 @@ class _NotPinnedToCommitError(GHAPinningError):
     """Action is not pinned to a SHA1 commit hash."""
 
 
-def _build_github_url(action: str) -> str:
+_GITHUB_URL = "https://github.com"
+
+
+def _server_urls() -> list[str]:
+    """Hosts to look actions up on, in the order GitHub Actions resolves them: own instance first, then github.com."""
+    server_url = (os.getenv("GITHUB_SERVER_URL") or _GITHUB_URL).rstrip("/")
+    return list(dict.fromkeys([server_url, _GITHUB_URL]))
+
+
+def _build_github_url(action: str, server_url: str = _GITHUB_URL) -> str:
     repo = re.match(_REPO, action)
-    return f"https://github.com/{repo.group()}"
+    return f"{server_url}/{repo.group()}"
 
 
 ActionTagsByTag = dict[str, str]
@@ -55,12 +64,24 @@ class ActionTags(NamedTuple):
 
 
 def _get_action_tags(action: str) -> ActionTags:
-    repo_url = _build_github_url(action)
+    repo_urls = [_build_github_url(action, server_url) for server_url in _server_urls()]
+    for repo_url in repo_urls[:-1]:
+        try:
+            return _ls_remote_tags(repo_url, quiet=True)
+        except _RepoNotFoundError:
+            pass  # Only a missing repo falls back to the next host, a missing tag does not.
+    try:
+        return _ls_remote_tags(repo_urls[-1])
+    except _RepoNotFoundError as ex:
+        raise _RepoNotFoundError(f"repo {' or '.join(repo_urls)} not found") from ex
+
+
+def _ls_remote_tags(repo_url: str, quiet: bool = False) -> ActionTags:
     cmd = ["git", "ls-remote", "--tags", "--exit-code", repo_url]
     by_tag: ActionTagsByTag = {}
     by_sha: ActionTagsBySha = {}
     try:
-        lines = subprocess.check_output(cmd, text=True).splitlines()
+        lines = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL if quiet else None).splitlines()
         if not lines:
             raise _RepoHasNoTagsError(f"repo {repo_url} has no tags")
         for line in lines:
@@ -135,8 +156,8 @@ def check_pinning(file: pathlib.Path) -> list[str]:
                     problems.append(f"{prefix} is not pinned to commit (should be {hash} # {specific_tag})")
                 except (_RefNotFoundError, _RepoHasNoTagsError) as ex:
                     problems.append(f"{prefix}: {ex}")
-        except _RepoNotFoundError:
-            problems.append(f"{prefix}: repo not found")
+                except _RepoNotFoundError as ex:
+                    problems.append(f"{prefix} is not pinned to commit ({ex})")
 
     return problems
 
