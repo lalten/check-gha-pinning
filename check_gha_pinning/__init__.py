@@ -16,6 +16,8 @@ _SHA1 = re.compile(r"\b[a-f0-9]{40}\b")
 _VERSION_COMMENT = re.compile(r"^#[ \t]*(v\d+\.\d+\.\d+[^\s#]*)")
 _REPO = re.compile(r"^[a-zA-Z0-9-]+/[a-zA-Z0-9-]+\b")
 _TAG_REF = re.compile(r"^refs/tags/([a-zA-Z0-9+_.-]+)$")
+_TRAILING_COMMENT = re.compile(r"[ \t]*(#.*)?")
+_LEADING_VERSION = re.compile(r"^#([ \t]*)v\d[^\s#]*")
 
 
 class GHAPinningError(RuntimeError):
@@ -111,7 +113,35 @@ def _check(line: str) -> None:
         raise _NotPinnedToCommitError()
 
 
-def check_pinning(file: pathlib.Path, check_for_version_mismatch: bool = False) -> list[str]:
+def _fix_line(lines: list[str], item: ruamel.yaml.comments.CommentedMap, new_action: str, tag: str) -> bool:
+    """Rewrite the `uses:` line of `item` in place to `new_action # tag`. Return False if the layout is unsupported."""
+    line, col = item.lc.value("uses")
+    body = lines[line].rstrip("\r\n")
+    eol = lines[line][len(body) :]
+    for quote in ("", '"', "'"):
+        value = f"{quote}{item['uses']}{quote}"
+        if body.startswith(value, col):
+            break
+    else:
+        return False  # e.g. block scalars
+    end = col + len(value)
+    trailing = _TRAILING_COMMENT.fullmatch(body, end)
+    if not trailing:
+        return False  # e.g. flow mappings
+    comment = trailing.group(1)
+    if not comment:
+        separator, comment = " ", f"# {tag}"
+    else:
+        separator = body[end : trailing.start(1)]
+        if _LEADING_VERSION.match(comment):
+            comment = _LEADING_VERSION.sub(lambda m: f"#{m.group(1)}{tag}", comment, count=1)
+        else:
+            comment = f"# {tag} {comment}"
+    lines[line] = f"{body[:col]}{quote}{new_action}{quote}{separator}{comment}{eol}"
+    return True
+
+
+def check_pinning(file: pathlib.Path, check_for_version_mismatch: bool = False, fix: bool = False) -> list[str]:
     try:
         workflow: dict = ruamel.yaml.YAML().load(file)
     except ruamel.yaml.YAMLError as ex:
@@ -121,6 +151,12 @@ def check_pinning(file: pathlib.Path, check_for_version_mismatch: bool = False) 
         jobs: dict = workflow.get("jobs", {})
     except AttributeError:
         return []
+
+    lines: list[str] = []
+    if fix:
+        with open(file, encoding="utf-8", newline="") as f:
+            lines = f.readlines()
+    fixed = False
 
     uses = [job for job in jobs.values() if "uses" in job]
     for job in jobs.values():
@@ -152,7 +188,11 @@ def check_pinning(file: pathlib.Path, check_for_version_mismatch: bool = False) 
                     tags = shas.get(hash)
                     specific_tag = max(tags, key=len)
 
-                    problems.append(f"{prefix} is not pinned to commit (should be {hash} # {specific_tag})")
+                    if fix and _fix_line(lines, item, f"{action.split('@')[0]}@{hash}", specific_tag):
+                        fixed = True
+                        problems.append(f"{prefix} is not pinned to commit (fixed: {hash} # {specific_tag})")
+                    else:
+                        problems.append(f"{prefix} is not pinned to commit (should be {hash} # {specific_tag})")
                 except (_RefNotFoundError, _RepoHasNoTagsError) as ex:
                     problems.append(f"{prefix}: {ex}")
                 except _RepoNotFoundError as ex:
@@ -167,11 +207,20 @@ def check_pinning(file: pathlib.Path, check_for_version_mismatch: bool = False) 
             version = version_match.group(1)
             sha = action.split("@", 1)[1]
             try:
-                tags, _ = _get_action_tags(action)
+                tags, shas = _get_action_tags(action)
                 if tags.get(version) != sha:
-                    problems.append(f"{prefix}: version comment {version} does not match pinned commit")
+                    message = f"{prefix}: version comment {version} does not match pinned commit"
+                    sha_tags = shas.get(sha)
+                    if fix and sha_tags and _fix_line(lines, item, action, specific_tag := max(sha_tags, key=len)):
+                        fixed = True
+                        message += f" (fixed: # {specific_tag})"
+                    problems.append(message)
             except (_RepoHasNoTagsError, _RepoNotFoundError) as ex:
                 problems.append(f"{prefix}: {ex}")
+
+    if fixed:
+        with open(file, "w", encoding="utf-8", newline="") as f:
+            f.writelines(lines)
 
     return problems
 
@@ -187,6 +236,11 @@ def main() -> int:
         "--skip-git-check",
         action="store_true",
         help="skip looking up commit hashes for tag and branch pins",
+    )
+    parser.add_argument(
+        "--fix",
+        action="store_true",
+        help="rewrite files to pin actions to the suggested commits (and fix mismatched version comments)",
     )
     parser.add_argument("paths", nargs="*")
     args = parser.parse_args()
@@ -204,7 +258,11 @@ def main() -> int:
     files = list(set(files))
 
     if problems := sum(
-        (check_pinning(file, check_for_version_mismatch=args.check_for_version_mismatch) for file in files), []
+        (
+            check_pinning(file, check_for_version_mismatch=args.check_for_version_mismatch, fix=args.fix)
+            for file in files
+        ),
+        [],
     ):
         print("\n".join(problems))
         return 1
