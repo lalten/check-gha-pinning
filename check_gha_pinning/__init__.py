@@ -1,3 +1,4 @@
+import argparse
 import os
 import pathlib
 import re
@@ -12,8 +13,9 @@ IGNORE_PRAGMA = "noqa: gha-pinning"
 
 _SHA256 = re.compile(r"\b[a-fA-F0-9]{64}\b")
 _SHA1 = re.compile(r"\b[a-f0-9]{40}\b")
+_VERSION_COMMENT = re.compile(r"^#[ \t]*(v\d+\.\d+\.\d+[^\s#]*)")
 _REPO = re.compile(r"^[a-zA-Z0-9-]+/[a-zA-Z0-9-]+\b")
-_TAG_REF = re.compile(r"^refs/tags/([a-zA-Z0-9-\.]+)$")
+_TAG_REF = re.compile(r"^refs/tags/([a-zA-Z0-9+_.-]+)$")
 
 
 class GHAPinningError(RuntimeError):
@@ -79,15 +81,17 @@ def _ls_remote_tags(repo_url: str, quiet: bool = False) -> ActionTags:
         lines = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL if quiet else None).splitlines()
         if not lines:
             raise _RepoHasNoTagsError(f"repo {repo_url} has no tags")
+        refs = {}
         for line in lines:
             sha, ref = line.split("\t")
+            refs[ref] = sha
+        for ref, sha in refs.items():
             match = re.match(_TAG_REF, ref)
             if match:
-                by_tag[match.group(1)] = sha
-                if sha not in by_sha:
-                    by_sha[sha] = [match.group(1)]
-                else:
-                    by_sha[sha].append(match.group(1))
+                tag = match.group(1)
+                sha = refs.get(ref + "^{}", sha)
+                by_tag[tag] = sha
+                by_sha.setdefault(sha, []).append(tag)
         return by_tag, by_sha
     except subprocess.CalledProcessError as ex:
         if ex.returncode == 2:
@@ -107,7 +111,7 @@ def _check(line: str) -> None:
         raise _NotPinnedToCommitError()
 
 
-def check_pinning(file: pathlib.Path) -> list[str]:
+def check_pinning(file: pathlib.Path, check_for_version_mismatch: bool = False) -> list[str]:
     try:
         workflow: dict = ruamel.yaml.YAML().load(file)
     except ruamel.yaml.YAMLError as ex:
@@ -153,12 +157,35 @@ def check_pinning(file: pathlib.Path) -> list[str]:
                     problems.append(f"{prefix}: {ex}")
                 except _RepoNotFoundError as ex:
                     problems.append(f"{prefix} is not pinned to commit ({ex})")
+        else:
+            if not check_for_version_mismatch or "@" not in action or action.startswith("docker://"):
+                continue
+            comment = item.ca.items.get("uses", [None, None, None, None])[2]
+            version_match = _VERSION_COMMENT.match(comment.value.split("\n", 1)[0]) if comment else None
+            if not version_match:
+                continue
+            version = version_match.group(1)
+            sha = action.split("@", 1)[1]
+            try:
+                tags, _ = _get_action_tags(action)
+                if tags.get(version) != sha:
+                    problems.append(f"{prefix}: version comment {version} does not match pinned commit")
+            except (_RepoHasNoTagsError, _RepoNotFoundError) as ex:
+                problems.append(f"{prefix}: {ex}")
 
     return problems
 
 
 def main() -> int:
-    paths = sys.argv[1:] or [".github/workflows"]
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--check-for-version-mismatch",
+        action="store_true",
+        help="verify inline version comments against tags for the pinned commit (requires network access)",
+    )
+    parser.add_argument("paths", nargs="*")
+    args = parser.parse_args()
+    paths = args.paths or [".github/workflows"]
 
     files = []
     for path in paths:
@@ -169,7 +196,9 @@ def main() -> int:
             files.extend(f for f in p.rglob("*") if f.is_file())
     files = list(set(files))
 
-    if problems := sum((check_pinning(file) for file in files), []):
+    if problems := sum(
+        (check_pinning(file, check_for_version_mismatch=args.check_for_version_mismatch) for file in files), []
+    ):
         print("\n".join(problems))
         return 1
     return os.EX_OK

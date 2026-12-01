@@ -1,6 +1,7 @@
 import subprocess
 import sys
 from contextlib import nullcontext as does_not_raise
+from pathlib import Path
 from unittest.mock import MagicMock, call, patch
 
 import pytest
@@ -132,6 +133,22 @@ def test_get_action_tags_success(mock_check_output: MagicMock):
     mock_check_output.assert_called_once_with(
         ["git", "ls-remote", "--tags", "--exit-code", repo_url], text=True, stderr=None
     )
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@patch("subprocess.check_output")
+def test_get_action_tags_annotated_tag_uses_peeled_sha(mock_check_output: MagicMock, reverse: bool):
+    action = "example/repo"
+    lines = [
+        "1111111111111111111111111111111111111111\trefs/tags/v1.2.3",
+        "2222222222222222222222222222222222222222\trefs/tags/v1.2.3^{}",
+    ]
+    mock_check_output.return_value = "\n".join(reversed(lines) if reverse else lines)
+
+    by_tag, by_sha = _get_action_tags(action)
+
+    assert by_tag == {"v1.2.3": "2222222222222222222222222222222222222222"}
+    assert by_sha == {"2222222222222222222222222222222222222222": ["v1.2.3"]}
 
 
 @patch("subprocess.check_output")
@@ -304,6 +321,92 @@ jobs:
         ]
 
 
+@pytest.mark.parametrize("reusable_workflow", [False, True])
+@pytest.mark.parametrize(
+    "version, tag",
+    [
+        ("v4.1.1", "v4.1.1"),
+        ("v4.1.2", "v4.1.1"),
+        ("v4.1.1-rc.1", "v4.1.1"),
+        ("v4.1.1-rc.1", "v4.1.1-rc.1"),
+        ("v4.1.1+build.1", "v4.1.1+build.1"),
+        ("v4.1.1.9", "v4.1.1"),
+    ],
+)
+@patch("subprocess.check_output")
+def test_check_pinning_version_comment(
+    mock_check_output: MagicMock,
+    tmp_path: Path,
+    reusable_workflow: bool,
+    version: str,
+    tag: str,
+):
+    sha = "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d"
+    action = f"example/repo/.github/workflows/test.yml@{sha}" if reusable_workflow else f"actions/checkout@{sha}"
+    uses = f"    uses: {action}" if reusable_workflow else f"    steps:\n      - uses: {action}"
+    workflow = tmp_path / "test.yaml"
+    workflow.write_text(f"jobs:\n  test:\n{uses} # {version}\n")
+    by_sha = {sha: ["v4", tag], "b" * 40: ["v4.1.2"]}
+    mock_check_output.return_value = _build_ls_remote_output(by_sha)
+
+    expected = []
+    if version != tag:
+        line = 3 if reusable_workflow else 4
+        expected = [f"{workflow}:{line}: {action}: version comment {version} does not match pinned commit"]
+    assert check_pinning(workflow, check_for_version_mismatch=True) == expected
+    mock_check_output.assert_called_once_with(
+        ["git", "ls-remote", "--tags", "--exit-code", _build_github_url(action)], text=True, stderr=None
+    )
+
+
+@pytest.mark.parametrize(
+    "action, comment, enabled",
+    [
+        ("actions/checkout@aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d", "", True),
+        ("actions/checkout@aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d", " # v4.1.2", False),
+        ("actions/checkout@aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d", "\n        # v4.1.2", True),
+        ("actions/checkout@aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d", " # note\n        # v4.1.2", True),
+        ("actions/checkout@aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d", " # v4.1.2 # noqa: gha-pinning", True),
+        ("./local-action", " # v4.1.2", True),
+        ("docker://image@sha256:" + "a" * 64, " # v4.1.2", True),
+    ],
+)
+@patch("check_gha_pinning._get_action_tags")
+def test_check_pinning_version_comment_skipped(
+    mock__get_action_tags: MagicMock, tmp_path: Path, action: str, comment: str, enabled: bool
+):
+    workflow = tmp_path / "test.yaml"
+    workflow.write_text(f"jobs:\n  test:\n    steps:\n      - uses: {action}{comment}\n")
+
+    assert check_pinning(workflow, check_for_version_mismatch=enabled) == []
+    mock__get_action_tags.assert_not_called()
+
+
+@pytest.mark.parametrize("error_type", [_RepoNotFoundError, _RepoHasNoTagsError])
+@patch("check_gha_pinning._get_action_tags")
+def test_check_pinning_version_comment_lookup_error(
+    mock__get_action_tags: MagicMock, tmp_path: Path, error_type: type[Exception]
+):
+    action = "actions/checkout@aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d"
+    workflow = tmp_path / "test.yaml"
+    workflow.write_text(f"jobs:\n  test:\n    steps:\n      - uses: {action} # v4.1.1\n")
+    mock__get_action_tags.side_effect = error_type("lookup failed")
+
+    assert check_pinning(workflow, check_for_version_mismatch=True) == [f"{workflow}:4: {action}: lookup failed"]
+
+
+@patch("subprocess.check_output")
+def test_check_pinning_default_does_not_access_network(mock_check_output: MagicMock, tmp_path: Path):
+    workflow = tmp_path / "test.yaml"
+    workflow.write_text(
+        "jobs:\n  test:\n    steps:\n"
+        "      - uses: actions/checkout@aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d # v4.1.2\n"
+    )
+
+    assert check_pinning(workflow) == []
+    mock_check_output.assert_not_called()
+
+
 @patch("check_gha_pinning._check")
 @patch("check_gha_pinning._get_action_tags")
 def test_check_pinning_ref_not_found(
@@ -387,6 +490,19 @@ def test_main_success_args_files(mock_path: MagicMock):
 
             mock_check_pinning.assert_called()
             assert mock_check_pinning.call_count == 2
+
+
+@pytest.mark.parametrize("flags, enabled", [([], False), (["--check-for-version-mismatch"], True)])
+@patch("pathlib.Path")
+@patch("check_gha_pinning.check_pinning")
+def test_main_version_check_option(
+    mock_check_pinning: MagicMock, mock_path: MagicMock, flags: list[str], enabled: bool
+):
+    mock_path.return_value.is_file.return_value = True
+    with patch.object(sys, "argv", ["check_gha_pinning", *flags, "file1"]):
+        mock_check_pinning.return_value = []
+        assert check_gha_pinning_main() == 0
+        mock_check_pinning.assert_called_once_with(mock_path.return_value, check_for_version_mismatch=enabled)
 
 
 def test_main_success_args_dirs():
