@@ -512,7 +512,7 @@ def test_main_skip_git_check_option(
     mock_check_pinning: MagicMock, mock_path: MagicMock, monkeypatch: pytest.MonkeyPatch
 ):
     mock_path.return_value.is_file.return_value = True
-    monkeypatch.delenv("GHA_PINNING_SKIP_GIT_CHECK", raising=False)
+    monkeypatch.setenv("GHA_PINNING_SKIP_GIT_CHECK", "")
     with patch.object(sys, "argv", ["check_gha_pinning", "--skip-git-check", "file1"]):
         mock_check_pinning.return_value = []
         assert check_gha_pinning_main() == 0
