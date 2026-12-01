@@ -76,6 +76,22 @@ def test_get_action_tags_success(mock_check_output: MagicMock):
 
 
 @patch("subprocess.check_output")
+def test_get_action_tags_annotated_tag_uses_peeled_sha(mock_check_output: MagicMock):
+    action = "example/repo"
+    mock_check_output.return_value = "\n".join(
+        [
+            "1111111111111111111111111111111111111111\trefs/tags/v1.2.3",
+            "2222222222222222222222222222222222222222\trefs/tags/v1.2.3^{}",
+        ]
+    )
+
+    by_tag, by_sha = _get_action_tags(action)
+
+    assert by_tag == {"v1.2.3": "2222222222222222222222222222222222222222"}
+    assert by_sha == {"2222222222222222222222222222222222222222": ["v1.2.3"]}
+
+
+@patch("subprocess.check_output")
 def test_get_action_tags_repo_has_no_tags(mock_check_output: MagicMock):
     action = "example/repo"
     repo_url = _build_github_url(action)
@@ -239,6 +255,79 @@ jobs:
         ]
 
 
+@pytest.mark.parametrize(
+    "version, expected",
+    [
+        ("v4.1.1", []),
+        (
+            "v4.1.2",
+            [
+                ".github/workflows/test.yaml:4: actions/checkout@aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d: "
+                "version comment v4.1.2 does not match pinned commit"
+            ],
+        ),
+    ],
+)
+@patch("check_gha_pinning._get_action_tags")
+def test_check_pinning_version_comment(
+    mock__get_action_tags: MagicMock,
+    version: str,
+    expected: list[str],
+):
+    file = MagicMock()
+    file_path = ".github/workflows/test.yaml"
+    file.__str__.return_value = file_path
+    yaml = ruamel.yaml.YAML()
+    action = "actions/checkout@aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d"
+    workflow = yaml.load(f"""\
+jobs:
+  test:
+    steps:
+      - uses: {action} # {version}
+""")
+    mock__get_action_tags.return_value = ({}, {"aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d": ["v4.1.1"]})
+
+    with patch("ruamel.yaml.YAML.load", return_value=workflow):
+        assert check_pinning(file, check_for_version_mismatch=True) == expected
+
+
+@patch("check_gha_pinning._get_action_tags")
+def test_check_pinning_version_mismatch_skips_missing_comment(mock__get_action_tags: MagicMock):
+    file = MagicMock()
+    file.__str__.return_value = ".github/workflows/test.yaml"
+    yaml = ruamel.yaml.YAML()
+    action = "actions/checkout@aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d"
+    workflow = yaml.load(f"""\
+jobs:
+  test:
+    steps:
+      - uses: {action}
+""")
+
+    with patch("ruamel.yaml.YAML.load", return_value=workflow):
+        assert check_pinning(file, check_for_version_mismatch=True) == []
+
+    mock__get_action_tags.assert_not_called()
+
+
+@patch("check_gha_pinning._get_action_tags")
+def test_check_pinning_version_mismatch_is_opt_in(mock__get_action_tags: MagicMock):
+    file = MagicMock()
+    file.__str__.return_value = ".github/workflows/test.yaml"
+    yaml = ruamel.yaml.YAML()
+    workflow = yaml.load("""\
+jobs:
+  test:
+    steps:
+      - uses: actions/checkout@aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d # v4.1.2
+""")
+
+    with patch("ruamel.yaml.YAML.load", return_value=workflow):
+        assert check_pinning(file) == []
+
+    mock__get_action_tags.assert_not_called()
+
+
 @patch("check_gha_pinning._check")
 @patch("check_gha_pinning._get_action_tags")
 def test_check_pinning_ref_not_found(
@@ -322,6 +411,16 @@ def test_main_success_args_files(mock_path: MagicMock):
 
             mock_check_pinning.assert_called()
             assert mock_check_pinning.call_count == 2
+
+
+@patch("pathlib.Path")
+@patch("check_gha_pinning.check_pinning")
+def test_main_check_for_version_mismatch(mock_check_pinning: MagicMock, mock_path: MagicMock):
+    mock_path.return_value.is_file.return_value = True
+    with patch.object(sys, "argv", ["check_gha_pinning", "--check-for-version-mismatch", "file1"]):
+        mock_check_pinning.return_value = []
+        assert check_gha_pinning_main() == 0
+        mock_check_pinning.assert_called_once_with(mock_path.return_value, True)
 
 
 def test_main_success_args_dirs():
