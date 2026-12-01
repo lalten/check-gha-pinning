@@ -43,12 +43,6 @@ class _NotPinnedToCommitError(GHAPinningError):
 _GITHUB_URL = "https://github.com"
 
 
-def _server_urls() -> list[str]:
-    """Hosts to look actions up on, in the order GitHub Actions resolves them: own instance first, then github.com."""
-    server_url = (os.getenv("GITHUB_SERVER_URL") or _GITHUB_URL).rstrip("/")
-    return list(dict.fromkeys([server_url, _GITHUB_URL]))
-
-
 def _build_github_url(action: str, server_url: str = _GITHUB_URL) -> str:
     repo = re.match(_REPO, action)
     return f"{server_url}/{repo.group()}"
@@ -64,16 +58,17 @@ class ActionTags(NamedTuple):
 
 
 def _get_action_tags(action: str) -> ActionTags:
-    repo_urls = [_build_github_url(action, server_url) for server_url in _server_urls()]
-    for repo_url in repo_urls[:-1]:
+    server_url = (os.getenv("GITHUB_SERVER_URL") or _GITHUB_URL).rstrip("/")
+    repo_urls = [_build_github_url(action, server_url)]
+    if server_url != _GITHUB_URL:
+        repo_urls.append(_build_github_url(action))
+
+    for repo_url in repo_urls:
         try:
-            return _ls_remote_tags(repo_url, quiet=True)
-        except _RepoNotFoundError:
-            pass  # Only a missing repo falls back to the next host, a missing tag does not.
-    try:
-        return _ls_remote_tags(repo_urls[-1])
-    except _RepoNotFoundError as ex:
-        raise _RepoNotFoundError(f"repo {' or '.join(repo_urls)} not found") from ex
+            return _ls_remote_tags(repo_url, quiet=repo_url != repo_urls[-1])
+        except _RepoNotFoundError as ex:
+            if repo_url == repo_urls[-1]:
+                raise _RepoNotFoundError(f"repo {' or '.join(repo_urls)} not found") from ex
 
 
 def _ls_remote_tags(repo_url: str, quiet: bool = False) -> ActionTags:

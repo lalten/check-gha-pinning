@@ -15,7 +15,6 @@ from check_gha_pinning import (
     _NotPinnedToCommitError,
     _RepoHasNoTagsError,
     _RepoNotFoundError,
-    _server_urls,
     _UnpinnedContainerError,
     check_pinning,
 )
@@ -53,21 +52,6 @@ def test_build_github_url(action: str, expected: str):
 def test_build_github_url_invalid():
     with pytest.raises(AttributeError):
         _build_github_url("invalid")
-
-
-@pytest.mark.parametrize(
-    "server_url, expected",
-    [
-        (None, ["https://github.com"]),
-        ("", ["https://github.com"]),
-        ("https://github.com/", ["https://github.com"]),
-        ("https://ghe.example.com/", ["https://ghe.example.com", "https://github.com"]),
-    ],
-)
-def test_server_urls(monkeypatch: pytest.MonkeyPatch, server_url: str | None, expected: list[str]):
-    if server_url is not None:
-        monkeypatch.setenv("GITHUB_SERVER_URL", server_url)
-    assert _server_urls() == expected
 
 
 def _ls_remote_call(repo_url: str, stderr: int | None = None):
