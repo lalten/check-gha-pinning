@@ -22,6 +22,8 @@ If a GitHub Actions Workflow is `using` an action without a commit hash, the hoo
 .github/workflows/ci.yml:11: actions/checkout@v4.1.1 is not pinned to commit (should be b4ffde65f46336ab88eb53be808477a3936bae11)
 ```
 
+The whole action ref must be a 40-character commit SHA. A `docker://` action must use an `@sha256:` digest with exactly 64 hexadecimal digits; an image tag alone is not a pin.
+
 ## Configuration
 
 You can ignore the pinning of some actions by adding a `noqa: gha-pinning` comment on the uses line.
@@ -52,6 +54,7 @@ Version suffixes such as `-rc.1` and `+build.1` are compared exactly. Actions wi
 This opt-in check requires network access, even when `GHA_PINNING_SKIP_GIT_CHECK` is set.
 By default, SHA-pinned actions do not trigger network lookups.
 
+Commit suggestions resolve tags first, then branch heads. If a tag and branch share a name, the tag takes precedence, matching GitHub Actions. Branch suggestions omit the inline version comment and must be fixed by hand.
 To disable the suggestion for the commit hashes of tag and branch pins, set the `GHA_PINNING_SKIP_GIT_CHECK` environment variable or pass `--skip-git-check` to the CLI.
 
 ### Autofix
