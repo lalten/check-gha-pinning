@@ -15,7 +15,6 @@ _SHA256 = re.compile(r"\b[a-fA-F0-9]{64}\b")
 _SHA1 = re.compile(r"\b[a-f0-9]{40}\b")
 _VERSION_COMMENT = re.compile(r"^#[ \t]*(v\d+\.\d+\.\d+[^\s#]*)")
 _REPO = re.compile(r"^[a-zA-Z0-9-]+/[a-zA-Z0-9-]+\b")
-_TAG_REF = re.compile(r"^refs/tags/([a-zA-Z0-9+_.-]+)$")
 _TRAILING_COMMENT = re.compile(r"[ \t]*(#.*)?")
 _LEADING_VERSION = re.compile(r"^#([ \t]*)v\d[^\s#]*")
 
@@ -32,8 +31,8 @@ class _RepoNotFoundError(GHAPinningError):
     """GitHub repo is not found."""
 
 
-class _RepoHasNoTagsError(GHAPinningError):
-    """GitHub repo has no tags."""
+class _RepoHasNoRefsError(GHAPinningError):
+    """GitHub repo has no tags or branches."""
 
 
 class _UnpinnedContainerError(GHAPinningError):
@@ -56,12 +55,13 @@ ActionTagsByTag = dict[str, str]
 ActionTagsBySha = dict[str, list[str]]
 
 
-class ActionTags(NamedTuple):
+class ActionRefs(NamedTuple):
     by_tag: ActionTagsByTag
     by_sha: ActionTagsBySha
+    by_branch: dict[str, str]
 
 
-def _get_action_tags(action: str) -> ActionTags:
+def _get_action_refs(action: str) -> ActionRefs:
     server_url = (os.getenv("GITHUB_SERVER_URL") or _GITHUB_URL).rstrip("/")
     repo_urls = [_build_github_url(action, server_url)]
     if server_url != _GITHUB_URL:
@@ -69,35 +69,37 @@ def _get_action_tags(action: str) -> ActionTags:
 
     for repo_url in repo_urls:
         try:
-            return _ls_remote_tags(repo_url, quiet=repo_url != repo_urls[-1])
+            return _ls_remote_refs(repo_url, quiet=repo_url != repo_urls[-1])
         except _RepoNotFoundError as ex:
             if repo_url == repo_urls[-1]:
                 raise _RepoNotFoundError(f"repo {' or '.join(repo_urls)} not found") from ex
 
 
-def _ls_remote_tags(repo_url: str, quiet: bool = False) -> ActionTags:
-    cmd = ["git", "ls-remote", "--tags", "--exit-code", repo_url]
+def _ls_remote_refs(repo_url: str, quiet: bool = False) -> ActionRefs:
+    cmd = ["git", "ls-remote", "--tags", "--heads", "--exit-code", repo_url]
     by_tag: ActionTagsByTag = {}
     by_sha: ActionTagsBySha = {}
+    by_branch: dict[str, str] = {}
     try:
         lines = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL if quiet else None).splitlines()
         if not lines:
-            raise _RepoHasNoTagsError(f"repo {repo_url} has no tags")
+            raise _RepoHasNoRefsError(f"repo {repo_url} has no tags or branches")
         refs = {}
         for line in lines:
             sha, ref = line.split("\t")
             refs[ref] = sha
         for ref, sha in refs.items():
-            match = re.match(_TAG_REF, ref)
-            if match:
-                tag = match.group(1)
+            if ref.startswith("refs/tags/") and not ref.endswith("^{}"):
+                tag = ref.removeprefix("refs/tags/")
                 sha = refs.get(ref + "^{}", sha)
                 by_tag[tag] = sha
                 by_sha.setdefault(sha, []).append(tag)
-        return by_tag, by_sha
+            elif ref.startswith("refs/heads/"):
+                by_branch[ref.removeprefix("refs/heads/")] = sha
+        return ActionRefs(by_tag, by_sha, by_branch)
     except subprocess.CalledProcessError as ex:
         if ex.returncode == 2:
-            raise _RepoHasNoTagsError(f"repo {repo_url} has no tags") from ex
+            raise _RepoHasNoRefsError(f"repo {repo_url} has no tags or branches") from ex
         elif ex.returncode == 128:
             raise _RepoNotFoundError(f"repo {repo_url} not found") from ex
         raise
@@ -181,10 +183,14 @@ def check_pinning(file: pathlib.Path, check_for_version_mismatch: bool = False, 
             else:
                 ref = action.split("@")[1]
                 try:
-                    tags, shas = _get_action_tags(action)
+                    tags, shas, branches = _get_action_refs(action)
                     hash = tags.get(ref)
                     if not hash:
-                        raise _RefNotFoundError(f"tag {ref} not found")
+                        hash = branches.get(ref)
+                        if not hash:
+                            raise _RefNotFoundError(f"tag or branch {ref} not found")
+                        problems.append(f"{prefix} is not pinned to commit (should be {hash} # {ref})")
+                        continue
                     tags = shas.get(hash)
                     specific_tag = max(tags, key=len)
 
@@ -193,7 +199,7 @@ def check_pinning(file: pathlib.Path, check_for_version_mismatch: bool = False, 
                         problems.append(f"{prefix} is not pinned to commit (fixed: {hash} # {specific_tag})")
                     else:
                         problems.append(f"{prefix} is not pinned to commit (should be {hash} # {specific_tag})")
-                except (_RefNotFoundError, _RepoHasNoTagsError) as ex:
+                except (_RefNotFoundError, _RepoHasNoRefsError) as ex:
                     problems.append(f"{prefix}: {ex}")
                 except _RepoNotFoundError as ex:
                     problems.append(f"{prefix} is not pinned to commit ({ex})")
@@ -207,7 +213,7 @@ def check_pinning(file: pathlib.Path, check_for_version_mismatch: bool = False, 
             version = version_match.group(1)
             sha = action.split("@", 1)[1]
             try:
-                tags, shas = _get_action_tags(action)
+                tags, shas, _ = _get_action_refs(action)
                 if tags.get(version) != sha:
                     message = f"{prefix}: version comment {version} does not match pinned commit"
                     sha_tags = shas.get(sha)
@@ -215,7 +221,7 @@ def check_pinning(file: pathlib.Path, check_for_version_mismatch: bool = False, 
                         fixed = True
                         message += f" (fixed: # {specific_tag})"
                     problems.append(message)
-            except (_RepoHasNoTagsError, _RepoNotFoundError) as ex:
+            except (_RepoHasNoRefsError, _RepoNotFoundError) as ex:
                 problems.append(f"{prefix}: {ex}")
 
     if fixed:
