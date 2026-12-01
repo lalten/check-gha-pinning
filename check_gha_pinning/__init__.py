@@ -14,7 +14,7 @@ IGNORE_PRAGMA = "noqa: gha-pinning"
 _SHA256 = re.compile(r"sha256:[a-fA-F0-9]{64}")
 _SHA1 = re.compile(r"[a-f0-9]{40}")
 _VERSION_COMMENT = re.compile(r"^#[ \t]*(v\d+\.\d+\.\d+[^\s#]*)")
-_REPO = re.compile(r"^[a-zA-Z0-9-]+/[a-zA-Z0-9-]+\b")
+_REPO = re.compile(r"^[a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+(?=[/@]|\Z)")
 _TRAILING_COMMENT = re.compile(r"[ \t]*(#.*)?")
 _LEADING_VERSION = re.compile(r"^#([ \t]*)v\d[^\s#]*")
 

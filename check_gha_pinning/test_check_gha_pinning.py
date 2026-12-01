@@ -45,15 +45,27 @@ def _default_github_host(monkeypatch: pytest.MonkeyPatch):
         ("actions/checkout@v4", "https://github.com/actions/checkout"),
         ("actions/checkout@aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d", "https://github.com/actions/checkout"),
         ("actions/something/else@v4", "https://github.com/actions/something"),
+        ("owner/repo.js@v1", "https://github.com/owner/repo.js"),
+        ("owner/repo.js/sub/path@v1", "https://github.com/owner/repo.js"),
+        ("owner/my_repo@v1", "https://github.com/owner/my_repo"),
+        ("owner/.github@v1", "https://github.com/owner/.github"),
+        ("user_corp/repo@v1", "https://github.com/user_corp/repo"),
     ],
 )
 def test_build_github_url(action: str, expected: str):
     assert _build_github_url(action) == expected
 
 
-def test_build_github_url_invalid():
+def test_build_github_url_server_url():
+    assert _build_github_url("owner/my_repo.js/sub@v1", "https://ghe.example.com") == (
+        "https://ghe.example.com/owner/my_repo.js"
+    )
+
+
+@pytest.mark.parametrize("action", ["invalid", "owner/repo!suffix@v1", "./local/action@v1", "../local/action@v1"])
+def test_build_github_url_invalid(action: str):
     with pytest.raises(AttributeError):
-        _build_github_url("invalid")
+        _build_github_url(action)
 
 
 def _ls_remote_call(repo_url: str, stderr: int | None = None):
