@@ -24,6 +24,16 @@ If a GitHub Actions Workflow is `using` an action without a commit hash, the hoo
 
 The whole action ref must be a 40-character commit SHA. A `docker://` action must use an `@sha256:` digest with exactly 64 hexadecimal digits; an image tag alone is not a pin.
 
+## GitHub-native enforcement
+
+GitHub also supports pinning requirements as an organization or enterprise policy. Enable **Require actions to be pinned to a full-length commit SHA** under the organization or enterprise Actions policy to prevent workflows from using unpinned actions.
+
+- [Disabling or limiting GitHub Actions for an organization](https://docs.github.com/en/organizations/managing-organization-settings/disabling-or-limiting-github-actions-for-your-organization)
+- [Enforcing GitHub Actions policies for an enterprise](https://docs.github.com/en/enterprise-cloud@latest/admin/enforcing-policies/enforcing-policies-for-your-enterprise/enforcing-policies-for-github-actions-in-your-enterprise)
+- [GitHub Actions security guidance for pinning third-party actions](https://docs.github.com/en/actions/reference/security/secure-use#using-third-party-actions)
+
+The native policy is the central enforcement layer for repositories in your organization or enterprise. This hook also provides fast local feedback, version-mismatch checks, and autofixes before a pull request reaches GitHub.
+
 ## Configuration
 
 You can ignore the pinning of some actions by adding a `noqa: gha-pinning` comment on the uses line.
