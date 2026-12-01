@@ -13,9 +13,9 @@ from check_gha_pinning import (
     ActionTagsByTag,
     _build_github_url,
     _check,
-    _get_action_tags,
+    _get_action_refs,
     _NotPinnedToCommitError,
-    _RepoHasNoTagsError,
+    _RepoHasNoRefsError,
     _RepoNotFoundError,
     _UnpinnedContainerError,
     check_pinning,
@@ -57,16 +57,17 @@ def test_build_github_url_invalid():
 
 
 def _ls_remote_call(repo_url: str, stderr: int | None = None):
-    return call(["git", "ls-remote", "--tags", "--exit-code", repo_url], text=True, stderr=stderr)
+    return call(["git", "ls-remote", "--tags", "--heads", "--exit-code", repo_url], text=True, stderr=stderr)
 
 
 @patch("subprocess.check_output")
-def test_get_action_tags_prefers_server_url(mock_check_output: MagicMock, monkeypatch: pytest.MonkeyPatch):
+def test_get_action_refs_prefers_server_url(mock_check_output: MagicMock, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("GITHUB_SERVER_URL", "https://ghe.example.com")
     mock_check_output.return_value = "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d\trefs/tags/v1"
-    assert _get_action_tags("org/private@v1") == (
+    assert _get_action_refs("org/private@v1") == (
         {"v1": "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d"},
         {"aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d": ["v1"]},
+        {},
     )
     assert mock_check_output.call_args_list == [
         _ls_remote_call("https://ghe.example.com/org/private", subprocess.DEVNULL)
@@ -74,15 +75,16 @@ def test_get_action_tags_prefers_server_url(mock_check_output: MagicMock, monkey
 
 
 @patch("subprocess.check_output")
-def test_get_action_tags_falls_back_to_github(mock_check_output: MagicMock, monkeypatch: pytest.MonkeyPatch):
+def test_get_action_refs_falls_back_to_github(mock_check_output: MagicMock, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("GITHUB_SERVER_URL", "https://ghe.example.com")
     mock_check_output.side_effect = [
         subprocess.CalledProcessError(128, cmd="git"),
         "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d\trefs/tags/v4",
     ]
-    assert _get_action_tags("actions/checkout@v4") == (
+    assert _get_action_refs("actions/checkout@v4") == (
         {"v4": "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d"},
         {"aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d": ["v4"]},
+        {},
     )
     assert mock_check_output.call_args_list == [
         _ls_remote_call("https://ghe.example.com/actions/checkout", subprocess.DEVNULL),
@@ -91,25 +93,25 @@ def test_get_action_tags_falls_back_to_github(mock_check_output: MagicMock, monk
 
 
 @patch("subprocess.check_output")
-def test_get_action_tags_no_fallback_if_repo_exists(mock_check_output: MagicMock, monkeypatch: pytest.MonkeyPatch):
+def test_get_action_refs_no_fallback_if_repo_exists(mock_check_output: MagicMock, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("GITHUB_SERVER_URL", "https://ghe.example.com")
     mock_check_output.side_effect = subprocess.CalledProcessError(2, cmd="git")
-    with pytest.raises(_RepoHasNoTagsError):
-        _get_action_tags("actions/checkout@v4")
+    with pytest.raises(_RepoHasNoRefsError):
+        _get_action_refs("actions/checkout@v4")
     assert mock_check_output.call_count == 1
 
 
 @patch("subprocess.check_output")
-def test_get_action_tags_not_found_anywhere(mock_check_output: MagicMock, monkeypatch: pytest.MonkeyPatch):
+def test_get_action_refs_not_found_anywhere(mock_check_output: MagicMock, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("GITHUB_SERVER_URL", "https://ghe.example.com")
     mock_check_output.side_effect = subprocess.CalledProcessError(128, cmd="git")
     with pytest.raises(_RepoNotFoundError) as cm:
-        _get_action_tags("org/private@v1")
+        _get_action_refs("org/private@v1")
     assert str(cm.value) == "repo https://ghe.example.com/org/private or https://github.com/org/private not found"
 
 
 @patch("subprocess.check_output")
-def test_get_action_tags_success(mock_check_output: MagicMock):
+def test_get_action_refs_success(mock_check_output: MagicMock):
     action = "example/repo"
     repo_url = _build_github_url(action)
 
@@ -120,7 +122,8 @@ def test_get_action_tags_success(mock_check_output: MagicMock):
     expected_by_tag = _build_by_tags_from_by_sha(expected_by_sha)
     mock_check_output.return_value = _build_ls_remote_output(expected_by_sha)
 
-    by_tag, by_sha = _get_action_tags(action)
+    by_tag, by_sha, branches = _get_action_refs(action)
+    assert not branches
     for tag, sha in expected_by_tag.items():
         assert tag in by_tag.keys()
         assert sha == by_tag.pop(tag)
@@ -132,13 +135,13 @@ def test_get_action_tags_success(mock_check_output: MagicMock):
     assert not by_sha
 
     mock_check_output.assert_called_once_with(
-        ["git", "ls-remote", "--tags", "--exit-code", repo_url], text=True, stderr=None
+        ["git", "ls-remote", "--tags", "--heads", "--exit-code", repo_url], text=True, stderr=None
     )
 
 
 @pytest.mark.parametrize("reverse", [False, True])
 @patch("subprocess.check_output")
-def test_get_action_tags_annotated_tag_uses_peeled_sha(mock_check_output: MagicMock, reverse: bool):
+def test_get_action_refs_annotated_tag_uses_peeled_sha(mock_check_output: MagicMock, reverse: bool):
     action = "example/repo"
     lines = [
         "1111111111111111111111111111111111111111\trefs/tags/v1.2.3",
@@ -146,51 +149,51 @@ def test_get_action_tags_annotated_tag_uses_peeled_sha(mock_check_output: MagicM
     ]
     mock_check_output.return_value = "\n".join(reversed(lines) if reverse else lines)
 
-    by_tag, by_sha = _get_action_tags(action)
+    by_tag, by_sha, _ = _get_action_refs(action)
 
     assert by_tag == {"v1.2.3": "2222222222222222222222222222222222222222"}
     assert by_sha == {"2222222222222222222222222222222222222222": ["v1.2.3"]}
 
 
 @patch("subprocess.check_output")
-def test_get_action_tags_repo_has_no_tags(mock_check_output: MagicMock):
+def test_get_action_refs_repo_has_no_refs(mock_check_output: MagicMock):
     action = "example/repo"
     repo_url = _build_github_url(action)
     mock_check_output.return_value = ""
-    with pytest.raises(_RepoHasNoTagsError) as cm:
-        _get_action_tags(action)
-    assert str(cm.value) == f"repo {repo_url} has no tags"
+    with pytest.raises(_RepoHasNoRefsError) as cm:
+        _get_action_refs(action)
+    assert str(cm.value) == f"repo {repo_url} has no tags or branches"
     mock_check_output.assert_called_once_with(
-        ["git", "ls-remote", "--tags", "--exit-code", repo_url], text=True, stderr=None
+        ["git", "ls-remote", "--tags", "--heads", "--exit-code", repo_url], text=True, stderr=None
     )
 
 
 @patch("subprocess.check_output")
-def test_get_action_tags_repo_not_found(mock_check_output: MagicMock):
+def test_get_action_refs_repo_not_found(mock_check_output: MagicMock):
     action = "example/repo"
     repo_url = _build_github_url(action)
     mock_check_output.side_effect = subprocess.CalledProcessError(
         128, cmd=["git", "ls-remote", "-t", "--exit-code", repo_url]
     )
     with pytest.raises(_RepoNotFoundError) as cm:
-        _get_action_tags(action)
+        _get_action_refs(action)
     assert str(cm.value) == f"repo {repo_url} not found"
     mock_check_output.assert_called_once_with(
-        ["git", "ls-remote", "--tags", "--exit-code", repo_url], text=True, stderr=None
+        ["git", "ls-remote", "--tags", "--heads", "--exit-code", repo_url], text=True, stderr=None
     )
 
 
 @patch("subprocess.check_output")
-def test_get_action_tags_other_error(mock_check_output: MagicMock):
+def test_get_action_refs_other_error(mock_check_output: MagicMock):
     action = "example/repo"
     repo_url = _build_github_url(action)
     mock_check_output.side_effect = subprocess.CalledProcessError(
         1, cmd=["git", "ls-remote", "-t", "--exit-code", repo_url]
     )
     with pytest.raises(subprocess.CalledProcessError):
-        _get_action_tags(action)
+        _get_action_refs(action)
     mock_check_output.assert_called_once_with(
-        ["git", "ls-remote", "--tags", "--exit-code", repo_url], text=True, stderr=None
+        ["git", "ls-remote", "--tags", "--heads", "--exit-code", repo_url], text=True, stderr=None
     )
 
 
@@ -295,9 +298,9 @@ jobs:
 
 
 @patch("check_gha_pinning._check")
-@patch("check_gha_pinning._get_action_tags")
+@patch("check_gha_pinning._get_action_refs")
 def test_check_pinning_success_github_check(
-    mock__get_action_tags: MagicMock,
+    mock__get_action_refs: MagicMock,
     mock__check: MagicMock,
 ):
     file = MagicMock()
@@ -318,7 +321,7 @@ jobs:
         "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d": ["v3", "v3.1", "v3.1.5"],
     }
     by_tag = _build_by_tags_from_by_sha(by_sha)
-    mock__get_action_tags.return_value = (by_tag, by_sha)
+    mock__get_action_refs.return_value = (by_tag, by_sha, {})
     with patch("ruamel.yaml.YAML.load", return_value=yaml.load(yaml_str)):
         assert check_pinning(file) == [
             f".github/workflows/test.yaml:4: {action} is not pinned to commit (should be aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d # v3.1.5)"
@@ -359,7 +362,7 @@ def test_check_pinning_version_comment(
         expected = [f"{workflow}:{line}: {action}: version comment {version} does not match pinned commit"]
     assert check_pinning(workflow, check_for_version_mismatch=True) == expected
     mock_check_output.assert_called_once_with(
-        ["git", "ls-remote", "--tags", "--exit-code", _build_github_url(action)], text=True, stderr=None
+        ["git", "ls-remote", "--tags", "--heads", "--exit-code", _build_github_url(action)], text=True, stderr=None
     )
 
 
@@ -375,31 +378,171 @@ def test_check_pinning_version_comment(
         ("docker://image@sha256:" + "a" * 64, " # v4.1.2", True),
     ],
 )
-@patch("check_gha_pinning._get_action_tags")
+@patch("check_gha_pinning._get_action_refs")
 def test_check_pinning_version_comment_skipped(
-    mock__get_action_tags: MagicMock, tmp_path: Path, action: str, comment: str, enabled: bool
+    mock__get_action_refs: MagicMock, tmp_path: Path, action: str, comment: str, enabled: bool
 ):
     workflow = tmp_path / "test.yaml"
     workflow.write_text(f"jobs:\n  test:\n    steps:\n      - uses: {action}{comment}\n")
 
     assert check_pinning(workflow, check_for_version_mismatch=enabled) == []
-    mock__get_action_tags.assert_not_called()
+    mock__get_action_refs.assert_not_called()
 
 
-@pytest.mark.parametrize("error_type", [_RepoNotFoundError, _RepoHasNoTagsError])
-@patch("check_gha_pinning._get_action_tags")
+@pytest.mark.parametrize("error_type", [_RepoNotFoundError, _RepoHasNoRefsError])
+@patch("check_gha_pinning._get_action_refs")
 def test_check_pinning_version_comment_lookup_error(
-    mock__get_action_tags: MagicMock, tmp_path: Path, error_type: type[Exception]
+    mock__get_action_refs: MagicMock, tmp_path: Path, error_type: type[Exception]
 ):
     action = "actions/checkout@aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d"
     workflow = tmp_path / "test.yaml"
     workflow.write_text(f"jobs:\n  test:\n    steps:\n      - uses: {action} # v4.1.1\n")
-    mock__get_action_tags.side_effect = error_type("lookup failed")
+    mock__get_action_refs.side_effect = error_type("lookup failed")
 
     assert check_pinning(workflow, check_for_version_mismatch=True) == [f"{workflow}:4: {action}: lookup failed"]
 
 
 _FIX_SHA = "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d"
+
+
+@pytest.mark.parametrize("branch", ["main", "release/v1", "release@candidate"])
+@pytest.mark.parametrize("with_tags", [False, True])
+@pytest.mark.parametrize("fix", [False, True])
+@patch("subprocess.check_output")
+def test_check_pinning_branch_suggestion(
+    mock_check_output: MagicMock, tmp_path: Path, branch: str, with_tags: bool, fix: bool
+):
+    action = f"example/repo@{branch}"
+    workflow = tmp_path / "test.yaml"
+    original = f"jobs:\n  test:\n    steps:\n      - uses: {action}\n"
+    workflow.write_text(original)
+    mock_check_output.return_value = f"{_FIX_SHA}\trefs/heads/{branch}"
+    if with_tags:
+        mock_check_output.return_value += f"\n{_FIX_SHA}\trefs/tags/v1.2.3"
+
+    assert check_pinning(workflow, fix=fix) == [
+        f"{workflow}:4: {action} is not pinned to commit (should be {_FIX_SHA})"
+    ]
+    assert workflow.read_text() == original
+    mock_check_output.assert_called_once_with(
+        ["git", "ls-remote", "--tags", "--heads", "--exit-code", "https://github.com/example/repo"],
+        text=True,
+        stderr=None,
+    )
+
+
+@patch("subprocess.check_output")
+def test_version_shaped_branch_suggestion_round_trips_without_tag_comment(mock_check_output: MagicMock, tmp_path: Path):
+    branch = "v1.2.3"
+    action = f"example/repo@{branch}"
+    workflow = tmp_path / "test.yaml"
+    workflow.write_text(f"jobs:\n  test:\n    steps:\n      - uses: {action}\n")
+    mock_check_output.return_value = f"{_FIX_SHA}\trefs/heads/{branch}"
+
+    assert check_pinning(workflow) == [f"{workflow}:4: {action} is not pinned to commit (should be {_FIX_SHA})"]
+
+    workflow.write_text(f"jobs:\n  test:\n    steps:\n      - uses: example/repo@{_FIX_SHA}\n")
+    assert check_pinning(workflow, check_for_version_mismatch=True) == []
+    mock_check_output.assert_called_once_with(
+        ["git", "ls-remote", "--tags", "--heads", "--exit-code", "https://github.com/example/repo"],
+        text=True,
+        stderr=None,
+    )
+
+
+@pytest.mark.parametrize("ref", ["v1", "release/v1"])
+@pytest.mark.parametrize("fix", [False, True])
+@patch("subprocess.check_output")
+def test_check_pinning_tag_precedes_same_named_branch(
+    mock_check_output: MagicMock, tmp_path: Path, fix: bool, ref: str
+):
+    action = f"example/repo@{ref}"
+    specific_tag = f"{ref}.2.3"
+    workflow = tmp_path / "test.yaml"
+    workflow.write_text(f"jobs:\n  test:\n    steps:\n      - uses: {action}\n")
+    mock_check_output.return_value = (
+        f"{'b' * 40}\trefs/heads/{ref}\n"
+        f"{'c' * 40}\trefs/tags/{ref}\n"
+        f"{_FIX_SHA}\trefs/tags/{ref}^{{}}\n"
+        f"{_FIX_SHA}\trefs/tags/{specific_tag}"
+    )
+
+    status = "fixed:" if fix else "should be"
+    assert check_pinning(workflow, fix=fix) == [
+        f"{workflow}:4: {action} is not pinned to commit ({status} {_FIX_SHA} # {specific_tag})"
+    ]
+    expected_action = f"example/repo@{_FIX_SHA} # {specific_tag}" if fix else action
+    assert workflow.read_text() == f"jobs:\n  test:\n    steps:\n      - uses: {expected_action}\n"
+
+
+@pytest.mark.parametrize("with_tags", [False, True])
+@patch("subprocess.check_output")
+def test_version_comment_does_not_use_branch_names(mock_check_output: MagicMock, tmp_path: Path, with_tags: bool):
+    action = f"example/repo@{_FIX_SHA}"
+    workflow = tmp_path / "test.yaml"
+    workflow.write_text(f"jobs:\n  test:\n    steps:\n      - uses: {action} # v1.2.3\n")
+    mock_check_output.return_value = f"{_FIX_SHA}\trefs/heads/v1.2.3"
+    if with_tags:
+        mock_check_output.return_value += f"\n{_FIX_SHA}\trefs/tags/v1.2.2"
+
+    status = " (fixed: # v1.2.2)" if with_tags else ""
+    assert check_pinning(workflow, check_for_version_mismatch=True, fix=True) == [
+        f"{workflow}:4: {action}: version comment v1.2.3 does not match pinned commit{status}"
+    ]
+    version = "v1.2.2" if with_tags else "v1.2.3"
+    assert workflow.read_text() == f"jobs:\n  test:\n    steps:\n      - uses: {action} # {version}\n"
+
+
+@patch("subprocess.check_output")
+def test_branch_only_repo_does_not_fall_back_to_github(
+    mock_check_output: MagicMock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("GITHUB_SERVER_URL", "https://ghe.example.com")
+    mock_check_output.return_value = f"{_FIX_SHA}\trefs/heads/main"
+    workflow = tmp_path / "test.yaml"
+    workflow.write_text("jobs:\n  test:\n    uses: example/repo/.github/workflows/test.yml@missing\n")
+
+    assert check_pinning(workflow) == [
+        f"{workflow}:3: example/repo/.github/workflows/test.yml@missing: tag or branch missing not found"
+    ]
+    assert mock_check_output.call_args_list == [
+        _ls_remote_call("https://ghe.example.com/example/repo", subprocess.DEVNULL)
+    ]
+
+
+def test_branch_suggestion_with_local_git_repo(tmp_path: Path):
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "--quiet", "--initial-branch=release/v1", str(repo)], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "Initial commit",
+        ],
+        check=True,
+    )
+    sha = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+    workflow = tmp_path / "test.yaml"
+    action = "example/repo/.github/workflows/test.yml@release/v1"
+    original = f"jobs:\n  test:\n    uses: {action}\n"
+    workflow.write_text(original)
+
+    with patch("check_gha_pinning._build_github_url", return_value=str(repo)):
+        assert check_pinning(workflow, fix=True) == [
+            f"{workflow}:3: {action} is not pinned to commit (should be {sha})"
+        ]
+    assert workflow.read_text() == original
 
 
 @pytest.mark.parametrize("eol", ["\n", "\r\n"])
@@ -413,12 +556,12 @@ _FIX_SHA = "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d"
         ("- {uses: actions/checkout@v4}", None),
     ],
 )
-@patch("check_gha_pinning._get_action_tags")
+@patch("check_gha_pinning._get_action_refs")
 def test_check_pinning_fix_unpinned(
-    mock__get_action_tags: MagicMock, tmp_path: Path, line: str, fixed: str | None, eol: str
+    mock__get_action_refs: MagicMock, tmp_path: Path, line: str, fixed: str | None, eol: str
 ):
     by_sha = {_FIX_SHA: ["v4", "v4.1.1"]}
-    mock__get_action_tags.return_value = (_build_by_tags_from_by_sha(by_sha), by_sha)
+    mock__get_action_refs.return_value = (_build_by_tags_from_by_sha(by_sha), by_sha, {})
     workflow = tmp_path / "test.yaml"
     head = f"jobs:{eol}  test:{eol}    steps:{eol}"
     workflow.write_bytes(f"{head}    {line}{eol}    - run: true{eol}".encode())
@@ -437,11 +580,11 @@ def test_check_pinning_fix_unpinned(
         ({"b" * 40: ["v4.1.2"]}, None),
     ],
 )
-@patch("check_gha_pinning._get_action_tags")
+@patch("check_gha_pinning._get_action_refs")
 def test_check_pinning_fix_version_comment(
-    mock__get_action_tags: MagicMock, tmp_path: Path, by_sha: ActionTagsBySha, fixed_comment: str | None
+    mock__get_action_refs: MagicMock, tmp_path: Path, by_sha: ActionTagsBySha, fixed_comment: str | None
 ):
-    mock__get_action_tags.return_value = (_build_by_tags_from_by_sha(by_sha), by_sha)
+    mock__get_action_refs.return_value = (_build_by_tags_from_by_sha(by_sha), by_sha, {})
     action = f"actions/checkout@{_FIX_SHA}"
     workflow = tmp_path / "test.yaml"
     workflow.write_text(f"jobs:\n  test:\n    steps:\n      - uses: {action} # v4.1.2 # note\n")
@@ -467,9 +610,9 @@ def test_check_pinning_default_does_not_access_network(mock_check_output: MagicM
 
 
 @patch("check_gha_pinning._check")
-@patch("check_gha_pinning._get_action_tags")
+@patch("check_gha_pinning._get_action_refs")
 def test_check_pinning_ref_not_found(
-    mock__get_action_tags: MagicMock,
+    mock__get_action_refs: MagicMock,
     mock__check: MagicMock,
 ):
     file = MagicMock()
@@ -488,16 +631,16 @@ jobs:
         "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d": ["v3", "v3.1", "v3.1.5"],
     }
     by_tag = _build_by_tags_from_by_sha(by_sha)
-    mock__get_action_tags.return_value = (by_tag, by_sha)
+    mock__get_action_refs.return_value = (by_tag, by_sha, {})
 
     with patch("ruamel.yaml.YAML.load", return_value=yaml.load(yaml_str)):
-        assert check_pinning(file) == [".github/workflows/test.yaml:4: actions/checkout@v2: tag v2 not found"]
+        assert check_pinning(file) == [".github/workflows/test.yaml:4: actions/checkout@v2: tag or branch v2 not found"]
 
 
 @patch("check_gha_pinning._check")
-@patch("check_gha_pinning._get_action_tags")
+@patch("check_gha_pinning._get_action_refs")
 def test_check_pinning_repo_not_found(
-    mock__get_action_tags: MagicMock,
+    mock__get_action_refs: MagicMock,
     mock__check: MagicMock,
 ):
     file = MagicMock()
@@ -511,7 +654,7 @@ jobs:
       - uses: actions/checkout@v2
 """
     mock__check.side_effect = _NotPinnedToCommitError()
-    mock__get_action_tags.side_effect = _RepoNotFoundError("repo https://github.com/actions/checkout not found")
+    mock__get_action_refs.side_effect = _RepoNotFoundError("repo https://github.com/actions/checkout not found")
 
     with patch("ruamel.yaml.YAML.load", return_value=yaml.load(yaml_str)):
         assert check_pinning(file) == [
