@@ -69,14 +69,9 @@ hooks:
 +      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
 ```
 
-Only the `uses:` value and its trailing comment are changed; an existing comment is kept after the version (`# v4.1.1 # my comment`).
 Combined with `--check-for-version-mismatch`, mismatched version comments are updated to the most specific tag of the pinned commit (the pinned commit itself is never changed).
 Unpinned containers, branch pins and actions whose tag can't be resolved still have to be fixed by hand.
 `--fix` requires Git lookups and exits with an error before checking any files if `--skip-git-check` is passed or `GHA_PINNING_SKIP_GIT_CHECK` is nonempty.
-
-The hook still fails when it fixes something, so you can review the changes before committing.
-In CI, pre-commit also fails on modified files (use `pre-commit run --show-diff-on-failure` to print the fix), so it is safe to enable `--fix` in a shared config.
-To fix things only locally, keep the hook check-only and run the CLI by hand, e.g. `uvx --from git+https://github.com/lalten/check-gha-pinning check-gha-pinning --fix`.
 
 ### Private repositories and GitHub Enterprise
 
