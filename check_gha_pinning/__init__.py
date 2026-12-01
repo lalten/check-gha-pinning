@@ -183,8 +183,15 @@ def main() -> int:
         action="store_true",
         help="verify inline version comments against tags for the pinned commit (requires network access)",
     )
+    parser.add_argument(
+        "--skip-git-check",
+        action="store_true",
+        help="skip looking up commit hashes for tag and branch pins",
+    )
     parser.add_argument("paths", nargs="*")
     args = parser.parse_args()
+    if args.skip_git_check:
+        os.environ["GHA_PINNING_SKIP_GIT_CHECK"] = "1"
     paths = args.paths or [".github/workflows"]
 
     files = []

@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 from contextlib import nullcontext as does_not_raise
@@ -503,6 +504,20 @@ def test_main_version_check_option(
         mock_check_pinning.return_value = []
         assert check_gha_pinning_main() == 0
         mock_check_pinning.assert_called_once_with(mock_path.return_value, check_for_version_mismatch=enabled)
+
+
+@patch("pathlib.Path")
+@patch("check_gha_pinning.check_pinning")
+def test_main_skip_git_check_option(
+    mock_check_pinning: MagicMock, mock_path: MagicMock, monkeypatch: pytest.MonkeyPatch
+):
+    mock_path.return_value.is_file.return_value = True
+    monkeypatch.delenv("GHA_PINNING_SKIP_GIT_CHECK", raising=False)
+    with patch.object(sys, "argv", ["check_gha_pinning", "--skip-git-check", "file1"]):
+        mock_check_pinning.return_value = []
+        assert check_gha_pinning_main() == 0
+        assert os.environ["GHA_PINNING_SKIP_GIT_CHECK"] == "1"
+        mock_check_pinning.assert_called_once_with(mock_path.return_value, check_for_version_mismatch=False)
 
 
 def test_main_success_args_dirs():
