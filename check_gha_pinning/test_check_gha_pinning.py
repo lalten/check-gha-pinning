@@ -578,6 +578,20 @@ def test_main_skip_git_check_option(
         mock_check_pinning.assert_called_once_with(mock_path.return_value, check_for_version_mismatch=False, fix=False)
 
 
+@pytest.mark.parametrize("flags, env_value", [(["--skip-git-check"], ""), ([], "1")])
+def test_main_rejects_fix_without_git_lookups(
+    flags: list[str], env_value: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    monkeypatch.setenv("GHA_PINNING_SKIP_GIT_CHECK", env_value)
+    monkeypatch.setattr(sys, "argv", ["check-gha-pinning", "--fix", *flags, __file__])
+    with patch("check_gha_pinning.check_pinning") as check, pytest.raises(SystemExit) as exc:
+        check_gha_pinning_main()
+
+    assert exc.value.code == 2
+    assert "--fix requires Git lookups" in capsys.readouterr().err
+    check.assert_not_called()
+
+
 def test_main_success_args_dirs():
     with patch("pathlib.Path") as mock_file:
         mock_file.return_value.is_file.return_value = True

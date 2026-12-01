@@ -244,6 +244,8 @@ def main() -> int:
     )
     parser.add_argument("paths", nargs="*")
     args = parser.parse_args()
+    if args.fix and (args.skip_git_check or os.getenv("GHA_PINNING_SKIP_GIT_CHECK")):
+        parser.error("--fix requires Git lookups; remove --skip-git-check and unset GHA_PINNING_SKIP_GIT_CHECK")
     if args.skip_git_check:
         os.environ["GHA_PINNING_SKIP_GIT_CHECK"] = "1"
     paths = args.paths or [".github/workflows"]
