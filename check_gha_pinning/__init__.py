@@ -13,9 +13,9 @@ IGNORE_PRAGMA = "noqa: gha-pinning"
 
 _SHA256 = re.compile(r"\b[a-fA-F0-9]{64}\b")
 _SHA1 = re.compile(r"\b[a-f0-9]{40}\b")
-_VERSION_COMMENT = re.compile(r"#\s*(v\d+\.\d+\.\d+)\b")
+_VERSION_COMMENT = re.compile(r"^#[ \t]*(v\d+\.\d+\.\d+[^\s#]*)")
 _REPO = re.compile(r"^[a-zA-Z0-9-]+/[a-zA-Z0-9-]+\b")
-_TAG_REF = re.compile(r"^refs/tags/([a-zA-Z0-9-\.]+)(\^\{\})?$")
+_TAG_REF = re.compile(r"^refs/tags/([a-zA-Z0-9+_.-]+)$")
 
 
 class GHAPinningError(RuntimeError):
@@ -60,28 +60,22 @@ def _get_action_tags(action: str) -> ActionTags:
     repo_url = _build_github_url(action)
     cmd = ["git", "ls-remote", "--tags", "--exit-code", repo_url]
     by_tag: ActionTagsByTag = {}
-    peeled_tags: set[str] = set()
+    by_sha: ActionTagsBySha = {}
     try:
         lines = subprocess.check_output(cmd, text=True).splitlines()
         if not lines:
             raise _RepoHasNoTagsError(f"repo {repo_url} has no tags")
+        refs = {}
         for line in lines:
             sha, ref = line.split("\t")
+            refs[ref] = sha
+        for ref, sha in refs.items():
             match = re.match(_TAG_REF, ref)
             if match:
                 tag = match.group(1)
-                if match.group(2):
-                    by_tag[tag] = sha
-                    peeled_tags.add(tag)
-                elif tag not in peeled_tags:
-                    by_tag[tag] = sha
-
-        by_sha: ActionTagsBySha = {}
-        for tag, sha in by_tag.items():
-            if sha not in by_sha:
-                by_sha[sha] = [tag]
-            else:
-                by_sha[sha].append(tag)
+                sha = refs.get(ref + "^{}", sha)
+                by_tag[tag] = sha
+                by_sha.setdefault(sha, []).append(tag)
         return by_tag, by_sha
     except subprocess.CalledProcessError as ex:
         if ex.returncode == 2:
@@ -148,26 +142,31 @@ def check_pinning(file: pathlib.Path, check_for_version_mismatch: bool = False) 
         except _RepoNotFoundError:
             problems.append(f"{prefix}: repo not found")
         else:
-            if check_for_version_mismatch and "@" in action and not action.startswith("docker://"):
-                sha = action.split("@", 1)[1]
-                if _SHA1.match(sha):
-                    comment = item.ca.items.get("uses", [None, None, None, None])[2]
-                    version_match = _VERSION_COMMENT.search(comment.value) if comment else None
-                    if version_match:
-                        version = version_match.group(1)
-                        try:
-                            _, tags_by_sha = _get_action_tags(action)
-                            if version not in tags_by_sha.get(sha, []):
-                                problems.append(f"{prefix}: version comment {version} does not match pinned commit")
-                        except (_RepoHasNoTagsError, _RepoNotFoundError) as ex:
-                            problems.append(f"{prefix}: {ex}")
+            if not check_for_version_mismatch or "@" not in action or action.startswith("docker://"):
+                continue
+            comment = item.ca.items.get("uses", [None, None, None, None])[2]
+            version_match = _VERSION_COMMENT.match(comment.value.split("\n", 1)[0]) if comment else None
+            if not version_match:
+                continue
+            version = version_match.group(1)
+            sha = action.split("@", 1)[1]
+            try:
+                tags, _ = _get_action_tags(action)
+                if tags.get(version) != sha:
+                    problems.append(f"{prefix}: version comment {version} does not match pinned commit")
+            except (_RepoHasNoTagsError, _RepoNotFoundError) as ex:
+                problems.append(f"{prefix}: {ex}")
 
     return problems
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--check-for-version-mismatch", action="store_true")
+    parser.add_argument(
+        "--check-for-version-mismatch",
+        action="store_true",
+        help="verify inline version comments against tags for the pinned commit (requires network access)",
+    )
     parser.add_argument("paths", nargs="*")
     args = parser.parse_args()
     paths = args.paths or [".github/workflows"]
@@ -181,7 +180,9 @@ def main() -> int:
             files.extend(f for f in p.rglob("*") if f.is_file())
     files = list(set(files))
 
-    if problems := sum((check_pinning(file, args.check_for_version_mismatch) for file in files), []):
+    if problems := sum(
+        (check_pinning(file, check_for_version_mismatch=args.check_for_version_mismatch) for file in files), []
+    ):
         print("\n".join(problems))
         return 1
     return os.EX_OK

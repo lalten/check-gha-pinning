@@ -39,17 +39,18 @@ jobs:
 By default the hook will check yaml files in `.github/workflows` (see [.pre-commit-hooks.yaml](.pre-commit-hooks.yaml)).
 You can override this by setting the `files` parameter of the hook.
 
-To also verify that `# vX.Y.Z` comments on SHA-pinned actions match a tag for that commit, enable the optional check:
+To verify that inline `# vX.Y.Z` comments on SHA-pinned actions match a tag for that commit,
+enable the optional check in your hook configuration (requires a release containing this feature):
 
 ```yaml
-- repo: https://github.com/lalten/check-gha-pinning
-  rev: v1.2.0
-  hooks:
-    - id: check-gha-pinning
-      args: [--check-for-version-mismatch]
+hooks:
+  - id: check-gha-pinning
+    args: [--check-for-version-mismatch]
 ```
 
-Only comments matching `# vX.Y.Z` are checked; actions without such a comment are unchanged.
+Version suffixes such as `-rc.1` and `+build.1` are compared exactly. Actions without an inline version comment are unchanged.
+This opt-in check requires network access, even when `GHA_PINNING_SKIP_GIT_CHECK` is set.
+By default, SHA-pinned actions do not trigger network lookups.
 
 To disable the suggestion for the commit hashes of tag and branch pins, set the `GHA_PINNING_SKIP_GIT_CHECK` environment variable.
 
