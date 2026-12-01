@@ -199,8 +199,11 @@ def test_get_action_tags_other_error(mock_check_output: MagicMock):
     [
         ("./path", does_not_raise()),
         ("docker://image@sha256:5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03", does_not_raise()),
+        ("docker://image:latest", pytest.raises(_UnpinnedContainerError)),
         ("docker://image@sha256:not_a_hash", pytest.raises(_UnpinnedContainerError)),
+        ("docker://image@sha256:" + "a" * 64 + ".bak", pytest.raises(_UnpinnedContainerError)),
         ("actions/checkout@f572d396fae9206628714fb2ce00f72e94f2258f", does_not_raise()),
+        ("actions/checkout@" + "a" * 40 + ".bak", pytest.raises(_NotPinnedToCommitError)),
         ("actions/checkout@v4.1.1", pytest.raises(_NotPinnedToCommitError)),
         ("actions/checkout@main", pytest.raises(_NotPinnedToCommitError)),
     ],
