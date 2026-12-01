@@ -54,6 +54,15 @@ By default, SHA-pinned actions do not trigger network lookups.
 
 To disable the suggestion for the commit hashes of tag and branch pins, set the `GHA_PINNING_SKIP_GIT_CHECK` environment variable.
 
+### Private repositories and GitHub Enterprise
+
+Commit hash suggestions are looked up with `git ls-remote`, so authentication is handled by your usual git credentials (e.g. a credential helper).
+Actions are looked up the way GitHub Actions resolves them: first on the host in the `GITHUB_SERVER_URL` environment variable (GitHub Actions sets it automatically), then on `https://github.com` if the repository isn't there.
+To check against GitHub Enterprise Server or ghe.com outside of GitHub Actions, set it yourself, e.g. `GITHUB_SERVER_URL=https://github.example.com`.
+Note that the repository name is sent to `https://github.com` whenever it can't be found (or accessed) on your instance.
+
+If an unpinned action's repository cannot be found (or accessed), it is still reported as not pinned to commit, just without the suggested hash.
+
 ## References
 
 This pre-commit hook was inspired by https://github.com/zgosalvez/github-actions-ensure-sha-pinned-actions.
