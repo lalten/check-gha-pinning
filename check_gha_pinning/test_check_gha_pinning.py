@@ -62,9 +62,10 @@ def test_build_github_url_server_url():
     )
 
 
-def test_build_github_url_invalid():
+@pytest.mark.parametrize("action", ["invalid", "owner/repo!suffix@v1", "./local/action@v1", "../local/action@v1"])
+def test_build_github_url_invalid(action: str):
     with pytest.raises(AttributeError):
-        _build_github_url("invalid")
+        _build_github_url(action)
 
 
 def _ls_remote_call(repo_url: str, stderr: int | None = None):
