@@ -402,7 +402,7 @@ def test_check_pinning_version_comment_lookup_error(
 _FIX_SHA = "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d"
 
 
-@pytest.mark.parametrize("branch", ["main", "release/v1"])
+@pytest.mark.parametrize("branch", ["main", "release/v1", "release@candidate"])
 @pytest.mark.parametrize("with_tags", [False, True])
 @pytest.mark.parametrize("fix", [False, True])
 @patch("subprocess.check_output")
@@ -418,9 +418,28 @@ def test_check_pinning_branch_suggestion(
         mock_check_output.return_value += f"\n{_FIX_SHA}\trefs/tags/v1.2.3"
 
     assert check_pinning(workflow, fix=fix) == [
-        f"{workflow}:4: {action} is not pinned to commit (should be {_FIX_SHA} # {branch})"
+        f"{workflow}:4: {action} is not pinned to commit (should be {_FIX_SHA})"
     ]
     assert workflow.read_text() == original
+    mock_check_output.assert_called_once_with(
+        ["git", "ls-remote", "--tags", "--heads", "--exit-code", "https://github.com/example/repo"],
+        text=True,
+        stderr=None,
+    )
+
+
+@patch("subprocess.check_output")
+def test_version_shaped_branch_suggestion_round_trips_without_tag_comment(mock_check_output: MagicMock, tmp_path: Path):
+    branch = "v1.2.3"
+    action = f"example/repo@{branch}"
+    workflow = tmp_path / "test.yaml"
+    workflow.write_text(f"jobs:\n  test:\n    steps:\n      - uses: {action}\n")
+    mock_check_output.return_value = f"{_FIX_SHA}\trefs/heads/{branch}"
+
+    assert check_pinning(workflow) == [f"{workflow}:4: {action} is not pinned to commit (should be {_FIX_SHA})"]
+
+    workflow.write_text(f"jobs:\n  test:\n    steps:\n      - uses: example/repo@{_FIX_SHA}\n")
+    assert check_pinning(workflow, check_for_version_mismatch=True) == []
     mock_check_output.assert_called_once_with(
         ["git", "ls-remote", "--tags", "--heads", "--exit-code", "https://github.com/example/repo"],
         text=True,
@@ -518,7 +537,7 @@ def test_branch_suggestion_with_local_git_repo(tmp_path: Path):
 
     with patch("check_gha_pinning._build_github_url", return_value=str(repo)):
         assert check_pinning(workflow, fix=True) == [
-            f"{workflow}:3: {action} is not pinned to commit (should be {sha} # release/v1)"
+            f"{workflow}:3: {action} is not pinned to commit (should be {sha})"
         ]
     assert workflow.read_text() == original
 

@@ -181,7 +181,7 @@ def check_pinning(file: pathlib.Path, check_for_version_mismatch: bool = False, 
             if os.getenv("GHA_PINNING_SKIP_GIT_CHECK"):
                 problems.append(f"{prefix} is not pinned to commit")
             else:
-                ref = action.split("@")[1]
+                ref = action.split("@", 1)[1]
                 try:
                     tags, shas, branches = _get_action_refs(action)
                     hash = tags.get(ref)
@@ -189,7 +189,7 @@ def check_pinning(file: pathlib.Path, check_for_version_mismatch: bool = False, 
                         hash = branches.get(ref)
                         if not hash:
                             raise _RefNotFoundError(f"tag or branch {ref} not found")
-                        problems.append(f"{prefix} is not pinned to commit (should be {hash} # {ref})")
+                        problems.append(f"{prefix} is not pinned to commit (should be {hash})")
                         continue
                     tags = shas.get(hash)
                     specific_tag = max(tags, key=len)
